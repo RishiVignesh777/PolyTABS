@@ -10,7 +10,9 @@ import {
   Team,
   SimPhase,
   FormationType,
-  UNIT_CONFIGS
+  ArenaElementType,
+  UNIT_CONFIGS,
+  ARENA_ELEMENT_CONFIGS
 } from './types/game';
 import { CSimulationEngine } from './engine/c_bridge';
 import { CAMPAIGN_LEVELS } from './engine/campaign';
@@ -41,6 +43,8 @@ export default function App() {
 
   // Deployment configuration
   const [selectedUnitType, setSelectedUnitType] = useState<UnitType>(UnitType.SQUARE);
+  const [selectedElementType, setSelectedElementType] = useState<ArenaElementType>(ArenaElementType.LAVA_PIT);
+  const [placementMode, setPlacementMode] = useState<'unit' | 'element'>('unit');
   const [selectedFormation, setSelectedFormation] = useState<FormationType>('single');
   const [speedMultiplier, setSpeedMultiplier] = useState<number>(1);
   const [isMuted, setIsMuted] = useState<boolean>(sound.getMuted());
@@ -75,13 +79,17 @@ export default function App() {
   const [currentCost, setCurrentCost] = useState<number>(0);
   const [unitCount, setUnitCount] = useState<number>(0);
 
-  const updateArmyCounts = useCallback(() => {
+  const isSandboxRef = useRef<boolean>(isSandbox);
+  isSandboxRef.current = isSandbox;
+
+  const updateArmyCounts = useCallback((sandboxOverride?: boolean) => {
     const units = engineRef.current.getUnits();
     const blueUnits = units.filter(u => u.team === Team.BLUE);
     const cost = blueUnits.reduce((sum, u) => sum + UNIT_CONFIGS[u.type].cost, 0);
     setCurrentCost(cost);
-    setUnitCount(isSandbox ? units.length : blueUnits.length);
-  }, [isSandbox]);
+    const activeSandbox = sandboxOverride !== undefined ? sandboxOverride : isSandboxRef.current;
+    setUnitCount(activeSandbox ? units.length : blueUnits.length);
+  }, []);
 
   // Load a Campaign Level
   const loadCampaignLevel = useCallback((levelIdx: number) => {
@@ -90,20 +98,31 @@ export default function App() {
 
     setCurrentLevelIdx(levelIdx);
     setIsSandbox(false);
+    isSandboxRef.current = false;
+    setPlacementMode('unit');
     setPhase(SimPhase.DEPLOYMENT);
-    engineRef.current.reset();
+    engineRef.current.reset(true);
+
+    // Spawn Interactive Arena Elements (Lava Pits, Speed Pads, Frost Mires, Heal Shrines)
+    level.elements?.forEach(el => {
+      engineRef.current.addElement(el.type, el.x, el.y, el.radius);
+    });
 
     // Spawn Enemy Army
     level.enemies.forEach(e => {
       engineRef.current.addUnit(e.type, Team.RED, e.x, e.y, e.angle);
     });
 
-    updateArmyCounts();
+    updateArmyCounts(false);
   }, [updateArmyCounts]);
 
-  // Initialize first level
+  // Initialize first level once on mount
+  const hasInitializedRef = useRef<boolean>(false);
   useEffect(() => {
-    loadCampaignLevel(0);
+    if (!hasInitializedRef.current) {
+      hasInitializedRef.current = true;
+      loadCampaignLevel(0);
+    }
   }, [loadCampaignLevel]);
 
   const [, setTick] = useState<number>(0);
@@ -157,10 +176,30 @@ export default function App() {
     updateArmyCounts();
   }, [updateArmyCounts]);
 
-  // Clear Army
+  // Interactive arena element placement & removal handlers (Sandbox)
+  const handlePlaceElement = useCallback((type: ArenaElementType, x: number, y: number): boolean => {
+    const arenaW = engineRef.current.state.arenaWidth;
+    const arenaH = engineRef.current.state.arenaHeight;
+    const radius = ARENA_ELEMENT_CONFIGS[type].defaultRadius;
+    if (x < radius || x > arenaW - radius || y < radius || y > arenaH - radius) {
+      return false;
+    }
+    engineRef.current.addElement(type, x, y, radius);
+    return true;
+  }, []);
+
+  const handleRemoveElement = useCallback((id: number) => {
+    engineRef.current.removeElement(id);
+  }, []);
+
+  const handleClearElements = useCallback(() => {
+    engineRef.current.clearElements();
+  }, []);
+
+  // Clear Army (preserves custom sandbox terrain elements)
   const handleClearArmy = useCallback(() => {
     if (isSandbox) {
-      engineRef.current.reset();
+      engineRef.current.reset(false);
     } else {
       const units = engineRef.current.getUnits();
       for (let i = units.length - 1; i >= 0; i--) {
@@ -243,9 +282,11 @@ export default function App() {
   const handleOpenSandbox = useCallback(() => {
     setGameState('playing');
     setIsSandbox(true);
+    isSandboxRef.current = true;
+    setPlacementMode('unit');
     setPhase(SimPhase.DEPLOYMENT);
-    engineRef.current.reset();
-    updateArmyCounts();
+    engineRef.current.reset(true);
+    updateArmyCounts(true);
   }, [updateArmyCounts]);
 
   // Toggle Mute
@@ -254,7 +295,7 @@ export default function App() {
     setIsMuted(muted);
   }, []);
 
-  // Global Keybindings (1-6 for shapes, Space for Attack, M for Mute)
+  // Global Keybindings (1-6 for shapes or 1-4 for terrain elements, M for Mute)
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       if (gameState !== 'playing') return;
@@ -265,9 +306,16 @@ export default function App() {
       }
 
       const keyNum = parseInt(e.key, 10);
+      if (isSandbox && placementMode === 'element') {
+        if (keyNum >= 1 && keyNum <= 4) {
+          setSelectedElementType((keyNum - 1) as ArenaElementType);
+        }
+        return;
+      }
+
       if (keyNum >= 1 && keyNum <= 6) {
         const type = (keyNum - 1) as UnitType;
-        if (unlockedUnits.includes(type)) {
+        if (isSandbox || unlockedUnits.includes(type)) {
           setSelectedUnitType(type);
         }
       }
@@ -275,7 +323,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [gameState, unlockedUnits, handleToggleMute]);
+  }, [gameState, unlockedUnits, isSandbox, placementMode, handleToggleMute]);
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-slate-950 font-sans">
@@ -297,11 +345,15 @@ export default function App() {
         engine={engineRef.current}
         phase={phase}
         selectedUnitType={selectedUnitType}
+        selectedElementType={selectedElementType}
+        placementMode={placementMode}
         selectedFormation={selectedFormation}
         playerBudget={playerBudget}
         currentCost={currentCost}
         onPlaceUnit={handlePlaceUnit}
         onRemoveUnit={handleRemoveUnit}
+        onPlaceElement={handlePlaceElement}
+        onRemoveElement={handleRemoveElement}
         onAttackTrigger={handleStartBattle}
         isSandbox={isSandbox}
         sandboxTeam={sandboxTeam}
@@ -343,6 +395,11 @@ export default function App() {
           onToggleSandboxTeam={() =>
             setSandboxTeam(t => (t === Team.BLUE ? Team.RED : Team.BLUE))
           }
+          placementMode={placementMode}
+          onSetPlacementMode={setPlacementMode}
+          selectedElementType={selectedElementType}
+          onSelectElementType={setSelectedElementType}
+          onClearElements={handleClearElements}
         />
       )}
 

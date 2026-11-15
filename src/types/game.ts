@@ -12,6 +12,24 @@ export enum UnitType {
   STAR = 5      // Nova Sorcerer: Fires explosive AoE bursts
 }
 
+export enum ArenaElementType {
+  LAVA_PIT = 0,    // Thermal hazard: continuous DPS + slight slow
+  SPEED_PAD = 1,   // Kinetic booster: 1.85x movement speed
+  FROST_MIRE = 2,  // Cryo field: 0.45x movement speed slow
+  HEAL_SHRINE = 3  // Sanctuary rune: +14 HP/s regeneration
+}
+
+export type TerrainEffect = 'burn' | 'boost' | 'slow' | 'heal' | null;
+
+export interface ArenaElement {
+  id: number;
+  type: ArenaElementType;
+  pos: Vec2;
+  radius: number;
+  strength: number;
+  isActive: boolean;
+}
+
 export enum Team {
   PLAYER = 0, // Player's Army (Blue)
   ENEMY = 1,  // Enemy / AI Army (Red)
@@ -78,6 +96,8 @@ export interface Unit {
   wobbleFreq: number;
   hitFlashTimer: number;
   knockbackDecay: number;
+  speedModifier: number;
+  terrainEffect: TerrainEffect;
   kills: number;
 }
 
@@ -240,6 +260,60 @@ export const UNIT_CONFIGS: Record<UnitType, UnitArchetypeConfig> = {
   }
 };
 
+export interface ArenaElementConfig {
+  type: ArenaElementType;
+  name: string;
+  effectLabel: string;
+  defaultRadius: number;
+  strength: number;
+  color: string;
+  accent: string;
+  description: string;
+}
+
+export const ARENA_ELEMENT_CONFIGS: Record<ArenaElementType, ArenaElementConfig> = {
+  [ArenaElementType.LAVA_PIT]: {
+    type: ArenaElementType.LAVA_PIT,
+    name: 'Lava Pit',
+    effectLabel: '-28 HP/s · 0.75x SPD',
+    defaultRadius: 52,
+    strength: 28,
+    color: '#ea580c',
+    accent: '#fb923c',
+    description: 'Molten fissure that chars any unit stepping inside and impedes movement.'
+  },
+  [ArenaElementType.SPEED_PAD]: {
+    type: ArenaElementType.SPEED_PAD,
+    name: 'Speed Pad',
+    effectLabel: '1.85x SPEED BOOST',
+    defaultRadius: 48,
+    strength: 1.85,
+    color: '#06b6d4',
+    accent: '#22d3ee',
+    description: 'Kinetic accelerator pad that launches passing units forward at 1.85x speed.'
+  },
+  [ArenaElementType.FROST_MIRE]: {
+    type: ArenaElementType.FROST_MIRE,
+    name: 'Frost Mire',
+    effectLabel: '0.45x SPEED SLOW',
+    defaultRadius: 56,
+    strength: 0.45,
+    color: '#38bdf8',
+    accent: '#93c5fd',
+    description: 'Sub-zero crystalline bog that slows advancing troops to a crawl.'
+  },
+  [ArenaElementType.HEAL_SHRINE]: {
+    type: ArenaElementType.HEAL_SHRINE,
+    name: 'Heal Shrine',
+    effectLabel: '+14 HP/s REGEN',
+    defaultRadius: 46,
+    strength: 14,
+    color: '#10b981',
+    accent: '#34d399',
+    description: 'Sanctuary glyph that mends wounded geometric units standing within its ring.'
+  }
+};
+
 export type FormationType = 'single' | 'line' | 'wedge' | 'flank' | 'box' | 'spread';
 
 export interface CampaignLevel {
@@ -249,6 +323,12 @@ export interface CampaignLevel {
   playerBudget: number;
   rewardUnlockType?: UnitType;
   description: string;
+  elements?: Array<{
+    type: ArenaElementType;
+    x: number;
+    y: number;
+    radius?: number;
+  }>;
   enemies: Array<{
     type: UnitType;
     x: number;

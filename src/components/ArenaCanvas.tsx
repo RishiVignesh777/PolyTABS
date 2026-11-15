@@ -8,11 +8,14 @@ import React, { useRef, useEffect, useState, useCallback } from 'react';
 import {
   Unit,
   Projectile,
+  ArenaElement,
+  ArenaElementType,
   UnitType,
   Team,
   SimPhase,
   FormationType,
-  UNIT_CONFIGS
+  UNIT_CONFIGS,
+  ARENA_ELEMENT_CONFIGS
 } from '../types/game';
 import { CSimulationEngine, SimEvent } from '../engine/c_bridge';
 import { sound } from '../engine/audio';
@@ -43,11 +46,15 @@ interface ArenaCanvasProps {
   engine: CSimulationEngine;
   phase: SimPhase;
   selectedUnitType: UnitType;
+  selectedElementType: ArenaElementType;
+  placementMode: 'unit' | 'element';
   selectedFormation: FormationType;
   playerBudget: number;
   currentCost: number;
   onPlaceUnit: (type: UnitType, x: number, y: number) => boolean;
   onRemoveUnit: (id: number) => void;
+  onPlaceElement: (type: ArenaElementType, x: number, y: number) => boolean;
+  onRemoveElement: (id: number) => void;
   onAttackTrigger: () => void;
   isSandbox: boolean;
   sandboxTeam: Team;
@@ -59,11 +66,15 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
   engine,
   phase,
   selectedUnitType,
+  selectedElementType,
+  placementMode,
   selectedFormation,
   playerBudget,
   currentCost,
   onPlaceUnit,
   onRemoveUnit,
+  onPlaceElement,
+  onRemoveElement,
   onAttackTrigger,
   isSandbox,
   sandboxTeam,
@@ -331,6 +342,14 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
             sound.playHeal();
             spawnParticles(ev.x, ev.y, '#06b6d4', 12, 60);
             addFloatingText(ev.x, ev.y, `+${Math.round(ev.value)} HEAL`, '#22d3ee');
+          } else if (ev.type === 'lava_burn') {
+            sound.playLavaSizzle();
+            spawnParticles(ev.x, ev.y, '#fb923c', 6, 65);
+            addFloatingText(ev.x, ev.y, `-${Math.round(ev.value)} BURN`, '#fb923c');
+          } else if (ev.type === 'speed_boost') {
+            sound.playSpeedBoost();
+            spawnParticles(ev.x, ev.y, '#22d3ee', 5, 90);
+            addFloatingText(ev.x, ev.y, 'BOOST!', '#22d3ee');
           }
         }
         engine.clearEvents();
@@ -432,6 +451,137 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
       ctx.lineWidth = 3;
       ctx.strokeRect(0, 0, arenaW, arenaH);
 
+      // Render Non-Unit Interactive Arena Elements (Lava Pits, Speed Pads, Frost Mires, Heal Shrines)
+      const elements = engine.getElements();
+      const animSec = time / 1000;
+      for (let i = 0; i < elements.length; i++) {
+        const el = elements[i];
+        if (!el.isActive) continue;
+
+        ctx.save();
+        ctx.translate(el.pos.x, el.pos.y);
+        const r = el.radius;
+        const pulse = 0.5 + 0.5 * Math.sin(animSec * 3.5 + el.id);
+
+        if (el.type === ArenaElementType.LAVA_PIT) {
+          // Basalt dark outer rim
+          ctx.fillStyle = '#431407';
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Glowing molten radial core
+          const grad = ctx.createRadialGradient(0, 0, r * 0.15, 0, 0, r * 0.92);
+          grad.addColorStop(0, '#fef08a');
+          grad.addColorStop(0.45, '#f97316');
+          grad.addColorStop(1, '#9a3412');
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(0, 0, r * (0.85 + pulse * 0.06), 0, Math.PI * 2);
+          ctx.fill();
+
+          // Magma crust ring & bubbles
+          ctx.strokeStyle = '#fb923c';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.fillStyle = 'rgba(254, 240, 138, 0.75)';
+          for (let b = 0; b < 3; b++) {
+            const ba = animSec * 1.2 + b * 2.1 + el.id;
+            const br = r * 0.45;
+            ctx.beginPath();
+            ctx.arc(Math.cos(ba) * br, Math.sin(ba * 1.3) * br, 3 + pulse * 2.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (el.type === ArenaElementType.SPEED_PAD) {
+          // Kinetic booster disc
+          ctx.fillStyle = 'rgba(8, 51, 68, 0.8)';
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Animated chevron arrows
+          const shift = ((animSec * 40) % 24) - 12;
+          ctx.strokeStyle = '#67e8f9';
+          ctx.lineWidth = 3;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          for (let c = -1; c <= 1; c++) {
+            const cx = c * 14 + shift * 0.4;
+            ctx.beginPath();
+            ctx.moveTo(cx - 7, -14);
+            ctx.lineTo(cx + 5, 0);
+            ctx.lineTo(cx - 7, 14);
+            ctx.stroke();
+          }
+        } else if (el.type === ArenaElementType.FROST_MIRE) {
+          // Sub-zero cryo bog
+          ctx.fillStyle = 'rgba(14, 116, 144, 0.35)';
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = '#7dd3fc';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          ctx.arc(0, 0, r, animSec * 0.5, animSec * 0.5 + Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Inner crystalline star
+          ctx.strokeStyle = 'rgba(186, 230, 253, 0.7)';
+          ctx.lineWidth = 1.5;
+          for (let s = 0; s < 3; s++) {
+            const a = (s * Math.PI) / 3;
+            ctx.beginPath();
+            ctx.moveTo(Math.cos(a) * r * 0.55, Math.sin(a) * r * 0.55);
+            ctx.lineTo(-Math.cos(a) * r * 0.55, -Math.sin(a) * r * 0.55);
+            ctx.stroke();
+          }
+        } else if (el.type === ArenaElementType.HEAL_SHRINE) {
+          // Sanctuary rune
+          ctx.fillStyle = 'rgba(6, 78, 59, 0.5)';
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = `rgba(52, 211, 153, ${0.55 + pulse * 0.45})`;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Cross emblem
+          ctx.fillStyle = '#34d399';
+          ctx.fillRect(-4, -14, 8, 28);
+          ctx.fillRect(-14, -4, 28, 8);
+        }
+
+        // Hover / Deployment label
+        const hovered =
+          mouseWorldRef.current.inCanvas &&
+          Math.hypot(mouseWorldRef.current.x - el.pos.x, mouseWorldRef.current.y - el.pos.y) <= r;
+        if (hovered || phase === SimPhase.DEPLOYMENT) {
+          const cfg = ARENA_ELEMENT_CONFIGS[el.type];
+          ctx.font = '700 10px ui-monospace, monospace';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = hovered ? '#ffffff' : 'rgba(226, 232, 240, 0.72)';
+          ctx.fillText(hovered ? `${cfg.name.toUpperCase()} (${cfg.effectLabel})` : cfg.name.toUpperCase(), 0, r + 14);
+          ctx.textAlign = 'start';
+        }
+
+        ctx.restore();
+      }
+
       // Render Units
       const units = engine.getUnits();
       for (let i = 0; i < units.length; i++) {
@@ -440,6 +590,35 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
 
         ctx.save();
         ctx.translate(u.pos.x, u.pos.y);
+
+        // Terrain Status Ring under unit
+        if (u.terrainEffect === 'burn') {
+          ctx.strokeStyle = '#fb923c';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, u.radius + 6, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (u.terrainEffect === 'boost') {
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([5, 3]);
+          ctx.beginPath();
+          ctx.arc(0, 0, u.radius + 6, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else if (u.terrainEffect === 'slow') {
+          ctx.strokeStyle = '#7dd3fc';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(0, 0, u.radius + 5, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (u.terrainEffect === 'heal') {
+          ctx.strokeStyle = '#34d399';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(0, 0, u.radius + 6, 0, Math.PI * 2);
+          ctx.stroke();
+        }
 
         // TABS Wobble & Squash-Stretch effect!
         // Moving units oscillate side to side with ragdoll wobble
@@ -575,37 +754,57 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
       if (phase === SimPhase.DEPLOYMENT && mouseWorldRef.current.inCanvas) {
         const mx = mouseWorldRef.current.x;
         const my = mouseWorldRef.current.y;
-        const offsets = getFormationOffsets(selectedFormation);
-        const targetTeam = isSandbox ? sandboxTeam : Team.BLUE;
 
-        ctx.save();
-        for (let o = 0; o < offsets.length; o++) {
-          const px = mx + offsets[o].dx;
-          const py = my + offsets[o].dy;
-
-          // Check if legal placement
-          const isBlueZone = px >= 20 && px <= dividerX;
-          const isRedZone = px >= enemyZoneX && px <= arenaW - 20;
-          const isLegal = (targetTeam === Team.BLUE && isBlueZone) ||
-                          (targetTeam === Team.RED && isRedZone);
-
+        if (isSandbox && placementMode === 'element') {
+          const elCfg = ARENA_ELEMENT_CONFIGS[selectedElementType];
+          const isLegal = mx >= elCfg.defaultRadius && mx <= arenaW - elCfg.defaultRadius &&
+                          my >= elCfg.defaultRadius && my <= arenaH - elCfg.defaultRadius;
           ctx.save();
-          ctx.translate(px, py);
-          ctx.globalAlpha = 0.55;
-
-          // Red or Green ring indicating placement validity
-          ctx.strokeStyle = isLegal ? '#10b981' : '#ef4444';
-          ctx.lineWidth = 1.5;
-          ctx.setLineDash([4, 4]);
+          ctx.translate(mx, my);
+          ctx.globalAlpha = 0.65;
+          ctx.fillStyle = elCfg.color;
+          ctx.strokeStyle = isLegal ? elCfg.accent : '#ef4444';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([6, 4]);
           ctx.beginPath();
-          ctx.arc(0, 0, UNIT_CONFIGS[selectedUnitType].radius + 4, 0, Math.PI * 2);
+          ctx.arc(0, 0, elCfg.defaultRadius, 0, Math.PI * 2);
+          ctx.fill();
           ctx.stroke();
           ctx.setLineDash([]);
+          ctx.restore();
+        } else {
+          const offsets = getFormationOffsets(selectedFormation);
+          const targetTeam = isSandbox ? sandboxTeam : Team.BLUE;
 
-          drawGeometricShape(ctx, selectedUnitType, UNIT_CONFIGS[selectedUnitType].radius, targetTeam, false);
+          ctx.save();
+          for (let o = 0; o < offsets.length; o++) {
+            const px = mx + offsets[o].dx;
+            const py = my + offsets[o].dy;
+
+            // Check if legal placement
+            const isBlueZone = px >= 20 && px <= dividerX;
+            const isRedZone = px >= enemyZoneX && px <= arenaW - 20;
+            const isLegal = (targetTeam === Team.BLUE && isBlueZone) ||
+                            (targetTeam === Team.RED && isRedZone);
+
+            ctx.save();
+            ctx.translate(px, py);
+            ctx.globalAlpha = 0.55;
+
+            // Red or Green ring indicating placement validity
+            ctx.strokeStyle = isLegal ? '#10b981' : '#ef4444';
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.arc(0, 0, UNIT_CONFIGS[selectedUnitType].radius + 4, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            drawGeometricShape(ctx, selectedUnitType, UNIT_CONFIGS[selectedUnitType].radius, targetTeam, false);
+            ctx.restore();
+          }
           ctx.restore();
         }
-        ctx.restore();
       }
 
       ctx.restore(); // Restore camera
@@ -621,6 +820,8 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
     phase,
     speedMultiplier,
     selectedUnitType,
+    selectedElementType,
+    placementMode,
     selectedFormation,
     isSandbox,
     sandboxTeam,
@@ -644,6 +845,24 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
       const worldPos = screenToWorld(e.clientX, e.clientY);
 
       if (phase === SimPhase.DEPLOYMENT) {
+        if (isSandbox && placementMode === 'element') {
+          // Check if alt-clicking an existing element to remove it
+          if (e.altKey || e.metaKey) {
+            const elements = engine.getElements();
+            for (let i = elements.length - 1; i >= 0; i--) {
+              const el = elements[i];
+              if (Math.hypot(el.pos.x - worldPos.x, el.pos.y - worldPos.y) <= el.radius) {
+                onRemoveElement(el.id);
+                sound.playDeath();
+                return;
+              }
+            }
+          }
+          const placed = onPlaceElement(selectedElementType, worldPos.x, worldPos.y);
+          if (placed) sound.playPlaceUnit();
+          return;
+        }
+
         // Check if clicked an existing unit to remove or inspect
         const units = engine.getUnits();
         for (let i = units.length - 1; i >= 0; i--) {
@@ -724,7 +943,7 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     if (phase === SimPhase.DEPLOYMENT) {
-      // Right click removes unit under cursor
+      // Right click removes unit under cursor (or arena element in sandbox)
       const worldPos = screenToWorld(e.clientX, e.clientY);
       const units = engine.getUnits();
       for (let i = units.length - 1; i >= 0; i--) {
@@ -734,6 +953,17 @@ export const ArenaCanvas: React.FC<ArenaCanvasProps> = ({
           onRemoveUnit(u.id);
           sound.playDeath();
           return;
+        }
+      }
+      if (isSandbox) {
+        const elements = engine.getElements();
+        for (let i = elements.length - 1; i >= 0; i--) {
+          const el = elements[i];
+          if (Math.hypot(el.pos.x - worldPos.x, el.pos.y - worldPos.y) <= el.radius) {
+            onRemoveElement(el.id);
+            sound.playDeath();
+            return;
+          }
         }
       }
     }

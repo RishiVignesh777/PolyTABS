@@ -20,14 +20,16 @@
 #endif
 
 /* Global Armies and Simulation State */
-static Army        g_player_army;
-static Army        g_enemy_army;
-static Projectile  g_projectiles[MAX_PROJECTILES];
-static int         g_projectile_count = 0;
-static SimEvent    g_events[MAX_EVENTS];
-static int         g_event_count = 0;
-static BattleState g_state;
-static int         g_next_id = 1;
+static Army         g_player_army;
+static Army         g_enemy_army;
+static Projectile   g_projectiles[MAX_PROJECTILES];
+static int          g_projectile_count = 0;
+static ArenaElement g_elements[MAX_ARENA_ELEMENTS];
+static int          g_element_count = 0;
+static SimEvent     g_events[MAX_EVENTS];
+static int          g_event_count = 0;
+static BattleState  g_state;
+static int          g_next_id = 1;
 
 /* --------------------------------------------------------------------------
  * 1. Foundational Reference Functions
@@ -102,7 +104,52 @@ static void spawn_projectile(int src_id, Team team, UnitType src_type, float x, 
     emit_sim_event(1, src_id, 0, x, y, dmg);
 }
 
+/* Apply Interactive Arena Elements (Lava Pits, Speed Pads, Frost Mires, Heal Shrines) */
+static void apply_arena_elements(Unit* unit, float dt) {
+    unit->speed_modifier = 1.0f;
+
+    for (int i = 0; i < g_element_count; i++) {
+        ArenaElement* el = &g_elements[i];
+        if (!el->is_active) continue;
+
+        float d = get_distance(unit->x, unit->y, el->x, el->y);
+        if (d <= el->radius) {
+            switch (el->type) {
+                case ELEMENT_LAVA_PIT:
+                    unit->health -= el->strength * dt;
+                    unit->speed_modifier *= 0.75f;
+                    unit->hit_flash_timer = 0.06f;
+                    if (unit->health <= 0.0f) {
+                        unit->health = 0.0f;
+                        unit->is_alive = false;
+                        emit_sim_event(2, 0, unit->id, unit->x, unit->y, 0.0f);
+                    }
+                    break;
+
+                case ELEMENT_SPEED_PAD:
+                    unit->speed_modifier *= el->strength; // e.g., 1.85x
+                    break;
+
+                case ELEMENT_FROST_MIRE:
+                    unit->speed_modifier *= el->strength; // e.g., 0.45x
+                    break;
+
+                case ELEMENT_HEAL_SHRINE:
+                    unit->health += el->strength * dt;
+                    if (unit->health > unit->max_health) {
+                        unit->health = unit->max_health;
+                    }
+                    break;
+            }
+        }
+    }
+}
+
 void update_unit(Unit* unit, Army* enemy_army, float dt) {
+    if (!unit->is_alive) return;
+
+    /* Evaluate Non-Unit Arena Terrain & Hazards */
+    apply_arena_elements(unit, dt);
     if (!unit->is_alive) return;
 
     /* TABS Wobble & Timers */
@@ -189,10 +236,11 @@ void update_unit(Unit* unit, Army* enemy_army, float dt) {
         unit->force_x = 0.0f;
         unit->force_y = 0.0f;
     } else {
-        /* March toward target */
+        /* March toward target (modulated by terrain speed_modifier) */
         if (len > 0.0001f) {
-            unit->force_x = (dx / len) * unit->speed * 8.0f;
-            unit->force_y = (dy / len) * unit->speed * 8.0f;
+            float effective_speed = unit->speed * unit->speed_modifier;
+            unit->force_x = (dx / len) * effective_speed * 8.0f;
+            unit->force_y = (dy / len) * effective_speed * 8.0f;
         }
     }
 }
@@ -412,6 +460,7 @@ static void init_archetype(Unit* u, UnitType type, Team team, float x, float y, 
     u->hit_flash_timer = 0.0f;
     u->wobble_phase = ((float)rand() / (float)RAND_MAX) * 6.28f;
     u->wobble_freq = 8.0f + ((float)rand() / (float)RAND_MAX) * 4.0f;
+    u->speed_modifier = 1.0f;
     u->kills = 0;
 
     switch (type) {
@@ -488,6 +537,7 @@ void engine_init(float width, float height) {
     memset(&g_enemy_army, 0, sizeof(Army));
     memset(&g_state, 0, sizeof(BattleState));
     g_projectile_count = 0;
+    g_element_count = 0;
     g_event_count = 0;
     g_next_id = 1;
 
@@ -503,6 +553,43 @@ void engine_reset(void) {
     g_event_count = 0;
     g_state.sim_time = 0.0f;
     g_state.phase = 4;
+}
+
+int engine_add_element(int type, float x, float y, float radius) {
+    if (g_element_count >= MAX_ARENA_ELEMENTS) return -1;
+
+    ArenaElement* el = &g_elements[g_element_count++];
+    el->id = g_next_id++;
+    el->type = (ArenaElementType)type;
+    el->x = x;
+    el->y = y;
+    el->radius = (radius > 10.0f) ? radius : 48.0f;
+    el->is_active = true;
+
+    switch (el->type) {
+        case ELEMENT_LAVA_PIT:    el->strength = 28.0f; break; // 28 DPS
+        case ELEMENT_SPEED_PAD:   el->strength = 1.85f; break; // 1.85x speed
+        case ELEMENT_FROST_MIRE:  el->strength = 0.45f; break; // 0.45x speed
+        case ELEMENT_HEAL_SHRINE: el->strength = 14.0f; break; // 14 HPS
+    }
+    return el->id;
+}
+
+bool engine_remove_element(int id) {
+    for (int i = 0; i < g_element_count; i++) {
+        if (g_elements[i].id == id) {
+            for (int k = i; k < g_element_count - 1; k++) {
+                g_elements[k] = g_elements[k + 1];
+            }
+            g_element_count--;
+            return true;
+        }
+    }
+    return false;
+}
+
+void engine_clear_elements(void) {
+    g_element_count = 0;
 }
 
 int engine_add_unit(int type, int team, float x, float y, float angle) {
@@ -578,6 +665,10 @@ const BattleState* engine_get_state(void) { return &g_state; }
 const Projectile* engine_get_projectiles(int* out_count) {
     if (out_count) *out_count = g_projectile_count;
     return g_projectiles;
+}
+const ArenaElement* engine_get_elements(int* out_count) {
+    if (out_count) *out_count = g_element_count;
+    return g_elements;
 }
 const SimEvent* engine_get_events(int* out_count) {
     if (out_count) *out_count = g_event_count;

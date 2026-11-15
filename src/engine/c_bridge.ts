@@ -11,17 +11,20 @@ import {
   Unit,
   Army,
   Projectile,
+  ArenaElement,
+  ArenaElementType,
   BattleState,
   UnitType,
   Team,
   UnitState,
   SimPhase,
   Vec2,
-  UNIT_CONFIGS
+  UNIT_CONFIGS,
+  ARENA_ELEMENT_CONFIGS
 } from '../types/game';
 
 export interface SimEvent {
-  type: 'attack_hit' | 'projectile_fire' | 'unit_killed' | 'heal_aura';
+  type: 'attack_hit' | 'projectile_fire' | 'unit_killed' | 'heal_aura' | 'lava_burn' | 'speed_boost';
   sourceId: number;
   targetId: number;
   x: number;
@@ -33,9 +36,12 @@ export interface SimEvent {
 export class CSimulationEngine {
   private units: Unit[] = [];
   private projectiles: Projectile[] = [];
+  private elements: ArenaElement[] = [];
   private events: SimEvent[] = [];
   private nextUnitId: number = 1;
   private nextProjId: number = 1;
+  private nextElementId: number = 1;
+  private lastElementEffectTick: Map<number, number> = new Map();
 
   public state: BattleState = {
     phase: SimPhase.DEPLOYMENT,
@@ -59,9 +65,12 @@ export class CSimulationEngine {
   public init(width: number, height: number): void {
     this.units = [];
     this.projectiles = [];
+    this.elements = [];
     this.events = [];
+    this.lastElementEffectTick.clear();
     this.nextUnitId = 1;
     this.nextProjId = 1;
+    this.nextElementId = 1;
     this.state = {
       phase: SimPhase.DEPLOYMENT,
       unitCount: 0,
@@ -78,10 +87,14 @@ export class CSimulationEngine {
     };
   }
 
-  public reset(): void {
+  public reset(clearElements: boolean = false): void {
     this.units = [];
     this.projectiles = [];
     this.events = [];
+    this.lastElementEffectTick.clear();
+    if (clearElements) {
+      this.elements = [];
+    }
     this.state.unitCount = 0;
     this.state.projectileCount = 0;
     this.state.simTime = 0;
@@ -125,6 +138,8 @@ export class CSimulationEngine {
       wobbleFreq: 8 + Math.random() * 4,
       hitFlashTimer: 0,
       knockbackDecay: 0.88,
+      speedModifier: 1.0,
+      terrainEffect: null,
       kills: 0
     };
 
@@ -176,6 +191,38 @@ export class CSimulationEngine {
 
   public getUnits(): Unit[] {
     return this.units;
+  }
+
+  // --- Interactive Arena Elements API (Lava Pits, Speed Pads, Frost Mires, Heal Shrines) ---
+  public addElement(type: ArenaElementType, x: number, y: number, radius?: number): number {
+    const cfg = ARENA_ELEMENT_CONFIGS[type];
+    const id = this.nextElementId++;
+    this.elements.push({
+      id,
+      type,
+      pos: { x, y },
+      radius: radius !== undefined ? radius : cfg.defaultRadius,
+      strength: cfg.strength,
+      isActive: true
+    });
+    return id;
+  }
+
+  public removeElement(id: number): boolean {
+    const idx = this.elements.findIndex(e => e.id === id);
+    if (idx !== -1) {
+      this.elements.splice(idx, 1);
+      return true;
+    }
+    return false;
+  }
+
+  public clearElements(): void {
+    this.elements = [];
+  }
+
+  public getElements(): ArenaElement[] {
+    return this.elements;
   }
 
   // --- Foundational Reference Methods (Matching C Reference Implementation) ---
@@ -351,6 +398,95 @@ export class CSimulationEngine {
       const u = this.units[i];
       if (!u.isActive || u.hp <= 0) continue;
 
+      // Reset dynamic terrain state and evaluate non-unit interactive arena elements
+      u.speedModifier = 1.0;
+      u.terrainEffect = null;
+      for (let e = 0; e < this.elements.length; e++) {
+        const el = this.elements[e];
+        if (!el.isActive) continue;
+        const distToEl = Math.hypot(u.pos.x - el.pos.x, u.pos.y - el.pos.y);
+        if (distToEl <= el.radius) {
+          if (el.type === ArenaElementType.LAVA_PIT) {
+            const dmg = el.strength * clampedDt;
+            u.hp = Math.max(0, u.hp - dmg);
+            u.speedModifier *= 0.75;
+            u.terrainEffect = 'burn';
+            u.hitFlashTimer = Math.max(u.hitFlashTimer, 0.05);
+
+            // Emit throttled burn feedback event (every ~0.35s per unit)
+            const lastTick = this.lastElementEffectTick.get(u.id) ?? -1;
+            if (this.state.simTime - lastTick >= 0.35) {
+              this.lastElementEffectTick.set(u.id, this.state.simTime);
+              this.emitEvent({
+                type: 'lava_burn',
+                sourceId: el.id,
+                targetId: u.id,
+                x: u.pos.x,
+                y: u.pos.y,
+                value: Math.round(el.strength * 0.35)
+              });
+            }
+
+            if (u.hp <= 0) {
+              u.hp = 0;
+              u.state = UnitState.DEAD;
+              u.isActive = false;
+              if (u.team === Team.BLUE) {
+                this.state.blueAlive = Math.max(0, this.state.blueAlive - 1);
+              } else {
+                this.state.redAlive = Math.max(0, this.state.redAlive - 1);
+              }
+              this.emitEvent({
+                type: 'unit_killed',
+                sourceId: el.id,
+                targetId: u.id,
+                x: u.pos.x,
+                y: u.pos.y,
+                value: 0
+              });
+              break;
+            }
+          } else if (el.type === ArenaElementType.SPEED_PAD) {
+            u.speedModifier *= el.strength;
+            if (!u.terrainEffect) u.terrainEffect = 'boost';
+            const lastTick = this.lastElementEffectTick.get(u.id) ?? -1;
+            if (this.state.simTime - lastTick >= 0.45) {
+              this.lastElementEffectTick.set(u.id, this.state.simTime);
+              this.emitEvent({
+                type: 'speed_boost',
+                sourceId: el.id,
+                targetId: u.id,
+                x: u.pos.x,
+                y: u.pos.y,
+                value: el.strength
+              });
+            }
+          } else if (el.type === ArenaElementType.FROST_MIRE) {
+            u.speedModifier *= el.strength;
+            if (!u.terrainEffect) u.terrainEffect = 'slow';
+          } else if (el.type === ArenaElementType.HEAL_SHRINE) {
+            if (u.hp < u.maxHp) {
+              u.hp = Math.min(u.maxHp, u.hp + el.strength * clampedDt);
+              if (!u.terrainEffect) u.terrainEffect = 'heal';
+              const lastTick = this.lastElementEffectTick.get(u.id) ?? -1;
+              if (this.state.simTime - lastTick >= 0.6) {
+                this.lastElementEffectTick.set(u.id, this.state.simTime);
+                this.emitEvent({
+                  type: 'heal_aura',
+                  sourceId: el.id,
+                  targetId: u.id,
+                  x: u.pos.x,
+                  y: u.pos.y,
+                  value: Math.round(el.strength * 0.6)
+                });
+              }
+            }
+          }
+        }
+      }
+
+      if (!u.isActive || u.hp <= 0) continue;
+
       u.wobblePhase += u.wobbleFreq * clampedDt;
       if (u.attackTimer > 0) u.attackTimer -= clampedDt;
       if (u.hitFlashTimer > 0) u.hitFlashTimer -= clampedDt;
@@ -441,8 +577,9 @@ export class CSimulationEngine {
           u.state = UnitState.ATTACKING;
         } else {
           u.state = UnitState.PURSUING;
-          u.force.x = dirX * u.speed * 8.0;
-          u.force.y = dirY * u.speed * 8.0;
+          const effectiveSpeed = u.speed * u.speedModifier;
+          u.force.x = dirX * effectiveSpeed * 8.0;
+          u.force.y = dirY * effectiveSpeed * 8.0;
         }
       } else {
         u.targetId = -1;

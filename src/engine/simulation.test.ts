@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CSimulationEngine } from './c_bridge';
-import { UnitType, Team, SimPhase, UNIT_CONFIGS } from '../types/game';
+import { UnitType, Team, SimPhase, ArenaElementType, UNIT_CONFIGS } from '../types/game';
 
 test('CSimulationEngine: initializes with clean state and dimensions', () => {
   const engine = new CSimulationEngine(1000, 600);
@@ -130,4 +130,96 @@ test('CSimulationEngine: arena boundary constraint keeps units within arena', ()
 
   assert.ok(units[0].pos.x >= units[0].radius, 'Unit must not cross left arena boundary');
   assert.ok(units[0].pos.y >= units[0].radius, 'Unit must not cross top arena boundary');
+});
+
+test('CSimulationEngine: arena elements can be added, removed, and cleared', () => {
+  const engine = new CSimulationEngine(1200, 750);
+  const el1 = engine.addElement(ArenaElementType.LAVA_PIT, 400, 300, 50);
+  const el2 = engine.addElement(ArenaElementType.SPEED_PAD, 600, 300, 48);
+
+  assert.equal(engine.getElements().length, 2);
+  assert.equal(engine.removeElement(el1), true);
+  assert.equal(engine.getElements().length, 1);
+  assert.equal(engine.getElements()[0].id, el2);
+
+  engine.clearElements();
+  assert.equal(engine.getElements().length, 0);
+});
+
+test('CSimulationEngine: Lava Pit damages, slows, and can eliminate units stepping inside', () => {
+  const engine = new CSimulationEngine(1200, 750);
+  engine.addElement(ArenaElementType.LAVA_PIT, 200, 200, 80);
+  const blueId = engine.addUnit(UnitType.TRIANGLE, Team.BLUE, 200, 200); // 60 HP
+  engine.addUnit(UnitType.SQUARE, Team.RED, 950, 200); // Far enemy
+
+  engine.startBattle();
+  // Step ~0.5s -> should take ~14 lava damage and be slowed
+  for (let i = 0; i < 30; i++) {
+    engine.step(0.016);
+  }
+
+  const blueUnit = engine.getUnits().find(u => u.id === blueId)!;
+  assert.ok(blueUnit.hp < blueUnit.maxHp, 'Unit standing in Lava Pit should lose HP');
+  assert.equal(blueUnit.terrainEffect, 'burn');
+  assert.equal(blueUnit.speedModifier, 0.75);
+
+  // Step 3 more seconds -> 60 HP unit standing on lava should die
+  for (let i = 0; i < 180; i++) {
+    engine.step(0.016);
+    if (engine.state.phase !== SimPhase.BATTLE) break;
+  }
+
+  assert.equal(blueUnit.isActive, false);
+  assert.equal(engine.state.blueAlive, 0);
+  assert.equal(engine.state.phase, SimPhase.VICTORY_RED);
+});
+
+test('CSimulationEngine: Speed Pad accelerates unit travel compared to neutral terrain', () => {
+  const boostedEngine = new CSimulationEngine(1200, 750);
+  boostedEngine.addElement(ArenaElementType.SPEED_PAD, 200, 200, 120);
+  boostedEngine.addUnit(UnitType.SQUARE, Team.BLUE, 150, 200);
+  boostedEngine.addUnit(UnitType.SQUARE, Team.RED, 900, 200);
+
+  const normalEngine = new CSimulationEngine(1200, 750);
+  normalEngine.addUnit(UnitType.SQUARE, Team.BLUE, 150, 200);
+  normalEngine.addUnit(UnitType.SQUARE, Team.RED, 900, 200);
+
+  boostedEngine.startBattle();
+  normalEngine.startBattle();
+
+  for (let i = 0; i < 30; i++) {
+    boostedEngine.step(0.016);
+    normalEngine.step(0.016);
+  }
+
+  const boostedBlue = boostedEngine.getUnits().find(u => u.team === Team.BLUE)!;
+  const normalBlue = normalEngine.getUnits().find(u => u.team === Team.BLUE)!;
+
+  assert.equal(boostedBlue.terrainEffect, 'boost');
+  assert.equal(boostedBlue.speedModifier, 1.85);
+  assert.ok(boostedBlue.pos.x > normalBlue.pos.x + 10, 'Boosted unit must advance significantly farther than normal unit');
+});
+
+test('CSimulationEngine: Frost Mire slows movement and Heal Shrine regenerates HP up to maxHp', () => {
+  const engine = new CSimulationEngine(1200, 750);
+  engine.addElement(ArenaElementType.FROST_MIRE, 200, 200, 80);
+  engine.addElement(ArenaElementType.HEAL_SHRINE, 500, 200, 80);
+
+  const slowId = engine.addUnit(UnitType.SQUARE, Team.BLUE, 200, 200);
+  const healId = engine.addUnit(UnitType.SQUARE, Team.BLUE, 500, 200);
+  engine.addUnit(UnitType.PENTAGON, Team.RED, 1000, 200);
+
+  const healUnit = engine.getUnits().find(u => u.id === healId)!;
+  healUnit.hp = 60; // Wounded (maxHp = 120)
+
+  engine.startBattle();
+  for (let i = 0; i < 30; i++) {
+    engine.step(0.016);
+  }
+
+  const slowUnit = engine.getUnits().find(u => u.id === slowId)!;
+  assert.equal(slowUnit.terrainEffect, 'slow');
+  assert.equal(slowUnit.speedModifier, 0.45);
+  assert.equal(healUnit.terrainEffect, 'heal');
+  assert.ok(healUnit.hp > 60 && healUnit.hp <= healUnit.maxHp, 'Heal Shrine should restore HP without exceeding maxHp');
 });
